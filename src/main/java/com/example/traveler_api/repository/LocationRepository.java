@@ -11,4 +11,8 @@ public interface LocationRepository extends JpaRepository<Location, UUID> {
 
     @Query("SELECT COALESCE(MAX(l.locationOrder), 0) FROM Location l WHERE l.travelPlan.id = :planId")
     Integer findMaxOrderByTravelPlanId(@Param("planId") UUID planId);
+
+    boolean existsByTravelPlanIdAndLocationOrder(UUID travelPlanId, Integer locationOrder);
+
+    boolean existsByTravelPlanIdAndLocationOrderAndIdNot(UUID travelPlanId, Integer locationOrder, UUID id);
 }

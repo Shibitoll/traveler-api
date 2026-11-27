@@ -15,4 +15,8 @@ public interface TravelPlanRepository extends JpaRepository<TravelPlan, UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT p FROM TravelPlan p WHERE p.id = :id")
     Optional<TravelPlan> findByIdWithLock(@Param("id") UUID id);
+
+    @Lock(LockModeType.OPTIMISTIC_FORCE_INCREMENT)
+    @Query("SELECT p FROM TravelPlan p WHERE p.id = :id")
+    Optional<TravelPlan> findByIdWithOptimisticForceIncrement(@Param("id") UUID id);
 }

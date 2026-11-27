@@ -2,19 +2,35 @@ package com.example.traveler_api.exception;
 
 import com.example.traveler_api.dto.ConflictResponse;
 import com.example.traveler_api.dto.ErrorResponse;
+import com.example.traveler_api.entity.TravelPlan;
+import com.example.traveler_api.repository.TravelPlanRepository;
 import io.swagger.v3.oas.annotations.Hidden;
+import jakarta.persistence.OptimisticLockException;
+import org.hibernate.StaleObjectStateException;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import java.time.OffsetDateTime;
+import java.util.UUID;
 
 @Hidden
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    private final TravelPlanRepository travelPlanRepository;
+
+    public GlobalExceptionHandler(TravelPlanRepository travelPlanRepository) {
+        this.travelPlanRepository = travelPlanRepository;
+    }
 
     @ExceptionHandler({IllegalArgumentException.class, HttpMessageNotReadableException.class, MethodArgumentNotValidException.class})
     public ResponseEntity<ErrorResponse> handleBadRequest(Exception ex) {
@@ -48,6 +64,47 @@ public class GlobalExceptionHandler {
                 ex.getCurrentVersion()
         );
         return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
+    }
+
+    @ExceptionHandler({
+            OptimisticLockingFailureException.class,
+            OptimisticLockException.class,
+            StaleObjectStateException.class,
+            PessimisticLockingFailureException.class,
+            CannotAcquireLockException.class
+    })
+    public ResponseEntity<ConflictResponse> handleJpaOptimisticConflict(Exception ex) {
+        Integer currentVersion = null;
+
+        if (ex instanceof ObjectOptimisticLockingFailureException ole && ole.getIdentifier() instanceof UUID id) {
+            currentVersion = travelPlanRepository.findById(id)
+                    .map(TravelPlan::getVersion)
+                    .orElse(null);
+        }
+
+        ConflictResponse response = new ConflictResponse(
+                "Conflict: Resource was modified concurrently by another user",
+                currentVersion
+        );
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<?> handleDataIntegrityViolation(DataIntegrityViolationException ex) {
+        String message = ex.getMostSpecificCause() != null ? ex.getMostSpecificCause().getMessage() : "";
+        if (message.contains("uk_locations_plan_order") || message.contains("location_order")) {
+            ConflictResponse response = new ConflictResponse(
+                    "Conflict: Duplicate visit_order within travel plan",
+                    null
+            );
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
+        }
+
+        ErrorResponse response = new ErrorResponse(
+                "Validation error: Data integrity violation",
+                OffsetDateTime.now().toString()
+        );
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
     }
 
     @ExceptionHandler(Exception.class)

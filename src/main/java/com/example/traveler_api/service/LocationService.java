@@ -6,7 +6,6 @@ import com.example.traveler_api.exception.OptimisticLockingConflictException;
 import com.example.traveler_api.exception.ResourceNotFoundException;
 import com.example.traveler_api.repository.LocationRepository;
 import com.example.traveler_api.repository.TravelPlanRepository;
-import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,7 +31,7 @@ public class LocationService {
 
         validateLocationFields(location);
 
-        TravelPlan plan = travelPlanRepository.findById(planId)
+        TravelPlan plan = travelPlanRepository.findByIdWithOptimisticForceIncrement(planId)
                 .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + planId));
 
         if (location.getParentVersion() != null && !location.getParentVersion().equals(plan.getVersion())) {
@@ -42,28 +41,17 @@ public class LocationService {
             );
         }
 
-        Integer maxOrder = locationRepository.findMaxOrderByTravelPlanId(planId);
-        if (maxOrder == null) {
-            maxOrder = 0;
-        }
-
         if (location.getLocationOrder() == null) {
-            location.setLocationOrder(maxOrder + 1);
+            Integer maxOrder = locationRepository.findMaxOrderByTravelPlanId(planId);
+            location.setLocationOrder((maxOrder != null ? maxOrder : 0) + 1);
+        } else if (locationRepository.existsByTravelPlanIdAndLocationOrder(planId, location.getLocationOrder())) {
+            throw new IllegalArgumentException(
+                    "Duplicate visit_order: location with visit_order " + location.getLocationOrder() + " already exists in this travel plan"
+            );
         }
 
         location.setTravelPlan(plan);
-
-        plan.setVersion(plan.getVersion() + 1);
-
-        try {
-            travelPlanRepository.save(plan);
-            return locationRepository.save(location);
-        } catch (ObjectOptimisticLockingFailureException e) {
-            throw new OptimisticLockingConflictException(
-                    "Conflict: Parent plan was modified concurrently by another user",
-                    plan.getVersion()
-            );
-        }
+        return locationRepository.save(location);
     }
 
     @Transactional
@@ -77,13 +65,25 @@ public class LocationService {
         Location existingLocation = locationRepository.findById(locationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Location not found with id: " + locationId));
 
-        TravelPlan parentPlan = existingLocation.getTravelPlan();
+        UUID planId = existingLocation.getTravelPlan().getId();
+        TravelPlan parentPlan = travelPlanRepository.findByIdWithOptimisticForceIncrement(planId)
+                .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + planId));
 
         if (updatedData.getParentVersion() != null && !updatedData.getParentVersion().equals(parentPlan.getVersion())) {
             throw new OptimisticLockingConflictException(
                     "Conflict: Parent plan version mismatch. Expected version: " + parentPlan.getVersion(),
                     parentPlan.getVersion()
             );
+        }
+
+        if (updatedData.getLocationOrder() != null) {
+            if (locationRepository.existsByTravelPlanIdAndLocationOrderAndIdNot(
+                    planId, updatedData.getLocationOrder(), locationId)) {
+                throw new IllegalArgumentException(
+                        "Duplicate visit_order: location with visit_order " + updatedData.getLocationOrder() + " already exists in this travel plan"
+                );
+            }
+            existingLocation.setLocationOrder(updatedData.getLocationOrder());
         }
 
         if (updatedData.getName() != null) existingLocation.setName(updatedData.getName());
@@ -94,19 +94,8 @@ public class LocationService {
         if (updatedData.getDepartureDate() != null) existingLocation.setDepartureDate(updatedData.getDepartureDate());
         if (updatedData.getNotes() != null) existingLocation.setNotes(updatedData.getNotes());
         if (updatedData.getEstimatedCost() != null) existingLocation.setEstimatedCost(updatedData.getEstimatedCost());
-        if (updatedData.getLocationOrder() != null) existingLocation.setLocationOrder(updatedData.getLocationOrder());
 
-        parentPlan.setVersion(parentPlan.getVersion() + 1);
-
-        try {
-            travelPlanRepository.save(parentPlan);
-            return locationRepository.save(existingLocation);
-        } catch (ObjectOptimisticLockingFailureException e) {
-            throw new OptimisticLockingConflictException(
-                    "Conflict: Parent plan was modified concurrently by another user",
-                    parentPlan.getVersion()
-            );
-        }
+        return locationRepository.save(existingLocation);
     }
 
     @Transactional
@@ -114,7 +103,9 @@ public class LocationService {
         Location location = locationRepository.findById(locationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Location not found with id: " + locationId));
 
-        TravelPlan parentPlan = location.getTravelPlan();
+        UUID planId = location.getTravelPlan().getId();
+        TravelPlan parentPlan = travelPlanRepository.findByIdWithOptimisticForceIncrement(planId)
+                .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + planId));
 
         if (parentVersion != null && !parentVersion.equals(parentPlan.getVersion())) {
             throw new OptimisticLockingConflictException(
@@ -123,17 +114,7 @@ public class LocationService {
             );
         }
 
-        parentPlan.setVersion(parentPlan.getVersion() + 1);
-
-        try {
-            travelPlanRepository.save(parentPlan);
-            locationRepository.delete(location);
-        } catch (ObjectOptimisticLockingFailureException e) {
-            throw new OptimisticLockingConflictException(
-                    "Conflict: Parent plan was modified concurrently by another user",
-                    parentPlan.getVersion()
-            );
-        }
+        locationRepository.delete(location);
     }
 
     private void validateLocationFields(Location loc) {
@@ -145,6 +126,9 @@ public class LocationService {
         }
         if (loc.getNotes() != null && loc.getNotes().length() > 255) {
             throw new IllegalArgumentException("Location notes length cannot exceed 255 characters");
+        }
+        if (loc.getLocationOrder() != null && loc.getLocationOrder() < 1) {
+            throw new IllegalArgumentException("Location visit_order must be >= 1");
         }
         if (loc.getEstimatedCost() != null) {
             if (loc.getEstimatedCost().compareTo(BigDecimal.ZERO) < 0) {

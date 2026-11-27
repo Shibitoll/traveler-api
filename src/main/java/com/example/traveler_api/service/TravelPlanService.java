@@ -6,7 +6,6 @@ import com.example.traveler_api.entity.TravelPlan;
 import com.example.traveler_api.exception.OptimisticLockingConflictException;
 import com.example.traveler_api.exception.ResourceNotFoundException;
 import com.example.traveler_api.repository.TravelPlanRepository;
-import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -65,9 +64,8 @@ public class TravelPlanService {
     public TravelPlan createPlan(TravelPlan plan) {
         validateTravelPlan(plan);
 
-        if (plan.getVersion() == null) {
-            plan.setVersion(1);
-        }
+        plan.setVersion(1);
+
         if (plan.getCurrency() == null) {
             plan.setCurrency("EUR");
         }
@@ -84,18 +82,25 @@ public class TravelPlanService {
         return travelPlanRepository.save(plan);
     }
 
-    @Transactional
+@Transactional
     public TravelPlan updatePlan(UUID id, TravelPlan updatedPlan) {
-        TravelPlan existingPlan = getPlanById(id);
-
+        if (updatedPlan == null) {
+            throw new IllegalArgumentException("Update body cannot be null");
+        }
         if (updatedPlan.getId() != null && !updatedPlan.getId().equals(id)) {
             throw new IllegalArgumentException("Plan ID in URL path does not match ID in request body");
         }
 
+        TravelPlan existingPlan = travelPlanRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + id));
+
         validateTravelPlanUpdate(existingPlan, updatedPlan);
 
         if (!updatedPlan.getVersion().equals(existingPlan.getVersion())) {
-            throw new OptimisticLockingConflictException("Conflict: Plan was modified by another user", existingPlan.getVersion());
+            throw new OptimisticLockingConflictException(
+                    "Conflict: Plan was modified by another user",
+                    existingPlan.getVersion()
+            );
         }
 
         if (updatedPlan.getTitle() != null) existingPlan.setTitle(updatedPlan.getTitle());
@@ -118,11 +123,7 @@ public class TravelPlanService {
             }
         }
 
-        try {
-            return travelPlanRepository.save(existingPlan);
-        } catch (ObjectOptimisticLockingFailureException e) {
-            throw new OptimisticLockingConflictException("Conflict: Plan was modified concurrently", existingPlan.getVersion());
-        }
+        return travelPlanRepository.save(existingPlan);
     }
 
     @Transactional
@@ -131,14 +132,13 @@ public class TravelPlanService {
                 .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + id));
 
         if (version != null && !version.equals(existingPlan.getVersion())) {
-            throw new OptimisticLockingConflictException("Conflict: Travel plan was modified by another user", existingPlan.getVersion());
+            throw new OptimisticLockingConflictException(
+                    "Conflict: Travel plan was modified by another user",
+                    existingPlan.getVersion()
+            );
         }
 
-        try {
-            travelPlanRepository.delete(existingPlan);
-        } catch (ObjectOptimisticLockingFailureException e) {
-            throw new OptimisticLockingConflictException("Conflict: Plan was modified concurrently during deletion", existingPlan.getVersion());
-        }
+        travelPlanRepository.delete(existingPlan);
     }
 
     private void validateTravelPlan(TravelPlan plan) {
