@@ -1,13 +1,12 @@
 /**
  * Test Data Generator
- * Генерує випадкові та валідні тестові дані для API
+ * Генерує валідні та невалідні тестові дані під валідацію Java Spring Boot API
  */
 
 import { randomIntBetween, randomItem } from 'https://jslib.k6.io/k6-utils/1.4.0/index.js';
 
-// Списки для генерації випадкових даних
 const CITIES = [
-  'Paris', 'London', 'Tokyo', 'New York', 'Rome', 
+  'Paris', 'London', 'Tokyo', 'New York', 'Rome',
   'Barcelona', 'Amsterdam', 'Berlin', 'Prague', 'Vienna'
 ];
 
@@ -25,9 +24,7 @@ const ADJECTIVES = [
 ];
 
 /**
- * Генерує випадкову дату в майбутньому
- * @param {number} daysFromNow - Кількість днів від поточної дати
- * @returns {string} Дата у форматі YYYY-MM-DD
+ * Генерує випадкову дату в майбутньому у форматі YYYY-MM-DD (LocalDate)
  */
 export function generateFutureDate(daysFromNow = 30) {
   const date = new Date();
@@ -37,14 +34,13 @@ export function generateFutureDate(daysFromNow = 30) {
 
 /**
  * Генерує випадковий travel plan
- * @returns {object} Об'єкт travel plan
  */
 export function generateTravelPlan() {
   const adjective = randomItem(ADJECTIVES);
   const city = randomItem(CITIES);
   const startDays = randomIntBetween(10, 60);
   const duration = randomIntBetween(3, 21);
-  
+
   return {
     title: `${adjective} ${city} Trip`,
     description: `A ${duration}-day adventure in ${city}`,
@@ -57,17 +53,15 @@ export function generateTravelPlan() {
 }
 
 /**
- * Генерує випадкову локацію
- * @returns {object} Об'єкт location
+ * Генерує випадкову локацію (координати та бюджет відповідають Java-валідації)
  */
-export function generateLocation() {
+export function generateLocation(parentVersion = 1) {
   const location = randomItem(LOCATIONS);
   const city = randomItem(CITIES);
-  
-  // Генеруємо випадкові координати (в розумних межах)
+
   const latitude = parseFloat((Math.random() * 180 - 90).toFixed(6));
   const longitude = parseFloat((Math.random() * 360 - 180).toFixed(6));
-  
+
   return {
     name: `${location}, ${city}`,
     address: `${randomIntBetween(1, 999)} Main Street, ${city}`,
@@ -75,28 +69,27 @@ export function generateLocation() {
     longitude: longitude,
     budget: parseFloat((Math.random() * 500 + 10).toFixed(2)),
     notes: `Must-see attraction in ${city}`,
+    parent_version: parentVersion,
   };
 }
 
 /**
- * Генерує локацію з датами прибуття/відправлення
- * @param {number} daysFromNow - День поїздки
- * @returns {object} Об'єкт location з датами
+ * Генерує локацію з датами прибуття/відправлення у форматі ISO-8601 (OffsetDateTime)
  */
-export function generateLocationWithDates(daysFromNow = 30) {
-  const location = generateLocation();
+export function generateLocationWithDates(daysFromNow = 30, parentVersion = 1) {
+  const location = generateLocation(parentVersion);
   const baseDate = new Date();
   baseDate.setDate(baseDate.getDate() + daysFromNow);
-  
+
   const arrivalHour = randomIntBetween(8, 14);
   const stayDuration = randomIntBetween(2, 8);
-  
+
   const arrival = new Date(baseDate);
   arrival.setHours(arrivalHour, 0, 0, 0);
-  
+
   const departure = new Date(arrival);
   departure.setHours(arrivalHour + stayDuration, 0, 0, 0);
-  
+
   return {
     ...location,
     arrival_date: arrival.toISOString(),
@@ -106,8 +99,6 @@ export function generateLocationWithDates(daysFromNow = 30) {
 
 /**
  * Генерує оновлення для travel plan
- * @param {number} currentVersion - Поточна версія плану
- * @returns {object} Об'єкт з оновленнями
  */
 export function generateTravelPlanUpdate(currentVersion) {
   const plan = generateTravelPlan();
@@ -120,62 +111,58 @@ export function generateTravelPlanUpdate(currentVersion) {
 
 /**
  * Генерує невалідні дані для тестування валідації
- * @param {string} invalidationType - Тип невалідних даних
- * @returns {object} Об'єкт з невалідними даними
  */
 export function generateInvalidData(invalidationType) {
   const base = generateTravelPlan();
-  
+
   switch (invalidationType) {
     case 'missing_title':
       delete base.title;
       return base;
-      
+
     case 'empty_title':
       return { ...base, title: '   ' };
-      
+
     case 'long_title':
-      return { ...base, title: 'A'.repeat(250) };
-      
+      return { ...base, title: 'A'.repeat(260) };
+
     case 'invalid_dates':
       return {
         ...base,
         start_date: generateFutureDate(50),
-        end_date: generateFutureDate(30), // end before start
+        end_date: generateFutureDate(30),
       };
-      
+
     case 'negative_budget':
       return { ...base, budget: -100.50 };
-      
+
     case 'invalid_currency':
       return { ...base, currency: 'INVALID' };
-      
-    case 'invalid_coordinates':
+
+    case 'invalid_coordinates': {
       const loc = generateLocation();
-      return { ...loc, latitude: 95.0 }; // invalid latitude
-      
+      return { ...loc, latitude: 95.0 };
+    }
+
     default:
       return base;
   }
 }
 
 /**
- * Генерує унікальний ідентифікатор для тегування запитів
- * @returns {string} Унікальний ID
+ * Генерує унікальний ідентифікатор запиту
  */
 export function generateRequestId() {
-  return `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  return `req_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
 }
 
 /**
  * Генерує набір локацій для плану
- * @param {number} count - Кількість локацій
- * @returns {array} Масив об'єктів location
  */
 export function generateMultipleLocations(count = 3) {
   const locations = [];
   for (let i = 0; i < count; i++) {
-    locations.push(generateLocationWithDates(30 + i));
+    locations.push(generateLocationWithDates(30 + i, i + 1));
   }
   return locations;
 }

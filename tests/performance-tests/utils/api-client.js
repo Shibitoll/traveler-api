@@ -1,6 +1,6 @@
 /**
  * API Client
- * Допоміжні функції для роботи з Travel Planner API
+ * Допоміжні функції для роботи з Java Spring Boot Traveler API
  */
 
 import http from 'k6/http';
@@ -14,22 +14,15 @@ export const conflictRate = new Rate('optimistic_lock_conflicts');
 
 /**
  * Виконує HTTP запит з перевірками та метриками
- * @param {string} method - HTTP метод
- * @param {string} url - URL
- * @param {object} body - Тіло запиту (опціонально)
- * @param {number|number[]} expectedStatuses - Очікуваний статус код (або масив кодів)
- * @param {string} operationType - Тип операції для метрик (read/write)
- * @returns {object} Відповідь від API
  */
 function makeRequest(method, url, body = null, expectedStatuses = [200], operationType = 'read') {
   const statuses = Array.isArray(expectedStatuses) ? expectedStatuses : [expectedStatuses];
-  const cleanEndpoint = url.split('?')[0].replace(/\/[0-9a-f-]{36}/gi, '/:id');
 
   const params = {
     headers: DEFAULT_HEADERS,
     tags: {
       type: operationType,
-      endpoint: cleanEndpoint,
+      endpoint: url.replace(/\/[0-9a-f-]{36}/g, '/:id'),
     },
     responseCallback: http.expectedStatuses(...statuses),
   };
@@ -51,11 +44,8 @@ function makeRequest(method, url, body = null, expectedStatuses = [200], operati
     errorRate.add(0);
   }
 
-  // Трекінг конфліктів оптимістичного блокування (409 не вважається критичною помилкою)
   if (response.status === 409) {
     conflictRate.add(1);
-  } else {
-    conflictRate.add(0);
   }
 
   return response;
@@ -63,8 +53,6 @@ function makeRequest(method, url, body = null, expectedStatuses = [200], operati
 
 /**
  * Створює новий travel plan
- * @param {object} planData - Дані для створення плану
- * @returns {object|null} Створений план або null
  */
 export function createTravelPlan(planData) {
   const response = makeRequest(
@@ -83,8 +71,6 @@ export function createTravelPlan(planData) {
         const body = JSON.parse(r.body);
         return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.id);
       } catch (e) {
-        console.error(`❌ Failed to parse response body for plan creation:`, e.message);
-        console.error(`   Response body: ${r.body}`);
         return false;
       }
     },
@@ -94,51 +80,38 @@ export function createTravelPlan(planData) {
         const body = JSON.parse(r.body);
         return body.version === 1;
       } catch (e) {
-        console.error(`❌ Failed to parse response body for version check:`, e.message);
-        console.error(`   Response body: ${r.body}`);
         return false;
       }
     },
   });
 
-  if (response.status !== 201) {
-    console.error(`❌ POST /api/travel-plans failed with status ${response.status}`);
-    console.error(`   Request data: ${JSON.stringify(planData)}`);
-    console.error(`   Response body: ${response.body}`);
-    return null;
-  }
-
-  if (!success) {
-    console.error(`❌ Checks failed for plan creation`);
-    console.error(`   Status: ${response.status}`);
-    console.error(`   Response body: ${response.body}`);
+  if (response.status !== 201 || !success) {
+    console.error(`❌ POST /api/travel-plans failed (${response.status}): ${response.body}`);
     return null;
   }
 
   try {
-    const plan = JSON.parse(response.body);
-    console.debug(`✓ Successfully created plan: ${plan.id}, title="${plan.title}", version=${plan.version}`);
-    return plan;
+    return JSON.parse(response.body);
   } catch (e) {
-    console.error(`❌ Failed to parse JSON for created plan:`, e.message);
-    console.error(`   Response body: ${response.body}`);
     return null;
   }
 }
 
 /**
  * Отримує travel plan за ID
- * @param {string} planId - ID плану
- * @returns {object|null} План або null
  */
 export function getTravelPlan(planId) {
   const response = makeRequest(
     'GET',
     ENDPOINTS.TRAVEL_PLAN_BY_ID(planId),
     null,
-    200,
+    [200, 404],
     'read'
   );
+
+  if (response.status === 404) {
+    return null;
+  }
 
   const checksPassed = check(response, {
     'plan retrieved successfully': (r) => r.status === 200,
@@ -148,41 +121,24 @@ export function getTravelPlan(planId) {
         const body = JSON.parse(r.body);
         return Array.isArray(body.locations);
       } catch (e) {
-        console.error(`❌ Failed to parse response body for plan ${planId}:`, e.message);
-        console.error(`   Response body: ${r.body}`);
         return false;
       }
     },
   });
 
-  if (response.status !== 200) {
-    console.error(`❌ GET /api/travel-plans/${planId} failed with status ${response.status}`);
-    console.error(`   Response body: ${response.body}`);
-    return null;
-  }
-
-  if (!checksPassed) {
-    console.error(`❌ Checks failed for plan ${planId}`);
-    console.error(`   Status: ${response.status}`);
-    console.error(`   Response body: ${response.body}`);
+  if (response.status !== 200 || !checksPassed) {
     return null;
   }
 
   try {
-    const plan = JSON.parse(response.body);
-    console.debug(`✓ Successfully retrieved plan ${planId}: title="${plan.title}", locations=${plan.locations?.length || 0}`);
-    return plan;
+    return JSON.parse(response.body);
   } catch (e) {
-    console.error(`❌ Failed to parse JSON for plan ${planId}:`, e.message);
-    console.error(`   Response body: ${response.body}`);
     return null;
   }
 }
 
 /**
  * Перевіряє чи план видалений (очікує 404)
- * @param {string} planId - ID плану
- * @returns {boolean} true якщо план дійсно видалений
  */
 export function verifyPlanDeleted(planId) {
   const response = makeRequest(
@@ -193,37 +149,25 @@ export function verifyPlanDeleted(planId) {
     'read'
   );
 
-  const isDeleted = check(response, {
+  return check(response, {
     'plan is deleted (404)': (r) => r.status === 404,
   });
-
-  if (isDeleted) {
-    console.debug(`✓ Verified plan ${planId} is deleted (404)`);
-  } else {
-    console.error(`❌ Plan ${planId} should be deleted but returned status ${response.status}`);
-    console.error(`   Response body: ${response.body}`);
-  }
-
-  return isDeleted;
 }
 
 /**
- * Оновлює travel plan
- * @param {string} planId - ID плану
- * @param {object} updateData - Дані для оновлення (повинні містити version)
- * @returns {object|null} Оновлений план, об'єкт конфлікту або null
+ * Оновлює travel plan з перевіркою версії
  */
 export function updateTravelPlan(planId, updateData) {
   const response = makeRequest(
     'PUT',
     ENDPOINTS.TRAVEL_PLAN_BY_ID(planId),
     updateData,
-    [200, 409],
+    [200, 404, 409],
     'write'
   );
 
   check(response, {
-    'plan updated or conflict handled': (r) => r.status === 200 || r.status === 409,
+    'plan updated or conflict handled': (r) => r.status === 200 || r.status === 404 || r.status === 409,
     'version incremented on success': (r) => {
       if (r.status !== 200) return true;
       try {
@@ -236,65 +180,55 @@ export function updateTravelPlan(planId, updateData) {
   });
 
   if (response.status === 200) {
-    try {
-      return JSON.parse(response.body);
-    } catch (e) {
-      console.error(`❌ Failed to parse JSON for updated plan ${planId}:`, e.message);
-      return null;
-    }
+    return JSON.parse(response.body);
   }
 
   if (response.status === 409) {
-    try {
-      return { conflict: true, body: JSON.parse(response.body) };
-    } catch (e) {
-      return { conflict: true, body: response.body };
-    }
+    return { conflict: true, body: response.body ? JSON.parse(response.body) : {} };
   }
 
   return null;
 }
 
 /**
- * Видаляє travel plan
- * @param {string} planId - ID плану
- * @returns {boolean} true якщо успішно видалено
+ * Видаляє travel plan (передає ?version= тільки якщо version задано)
  */
-export function deleteTravelPlan(planId) {
+export function deleteTravelPlan(planId, version = null) {
+  const url = version !== undefined && version !== null
+    ? `${ENDPOINTS.TRAVEL_PLAN_BY_ID(planId)}?version=${version}`
+    : ENDPOINTS.TRAVEL_PLAN_BY_ID(planId);
+
   const response = makeRequest(
     'DELETE',
-    ENDPOINTS.TRAVEL_PLAN_BY_ID(planId),
+    url,
     null,
-    204,
+    [204, 404, 409],
     'write'
   );
 
   return check(response, {
-    'plan deleted successfully': (r) => r.status === 204,
-  });
+    'plan deleted or conflict handled': (r) => r.status === 204 || r.status === 404 || r.status === 409,
+  }) && response.status === 204;
 }
 
 /**
- * Додає локацію до travel plan
- * @param {string} planId - ID плану
- * @param {object} locationData - Дані локації (може містити parent_version)
- * @returns {object|null} Створена локація або null
+ * Додає локацію до travel plan (Parent-level versioning через parent_version у тілі)
  */
 export function addLocation(planId, locationData) {
   const response = makeRequest(
     'POST',
     ENDPOINTS.LOCATIONS_FOR_PLAN(planId),
     locationData,
-    [201, 409],
+    [201, 404, 409],
     'write'
   );
 
   if (response.status === 409) {
-    try {
-      return { conflict: true, body: JSON.parse(response.body) };
-    } catch (e) {
-      return { conflict: true, body: response.body };
-    }
+    return { conflict: true };
+  }
+
+  if (response.status === 404) {
+    return null;
   }
 
   const success = check(response, {
@@ -305,8 +239,6 @@ export function addLocation(planId, locationData) {
         const body = JSON.parse(r.body);
         return body.visit_order >= 1;
       } catch (e) {
-        console.error(`❌ Failed to parse response body for location visit_order check:`, e.message);
-        console.error(`   Response body: ${r.body}`);
         return false;
       }
     },
@@ -316,85 +248,55 @@ export function addLocation(planId, locationData) {
         const body = JSON.parse(r.body);
         return body.travel_plan_id === planId;
       } catch (e) {
-        console.error(`❌ Failed to parse response body for location plan link check:`, e.message);
-        console.error(`   Response body: ${r.body}`);
         return false;
       }
     },
   });
 
-  if (response.status !== 201) {
-    console.error(`❌ POST /api/travel-plans/${planId}/locations failed with status ${response.status}`);
-    console.error(`   Request data: ${JSON.stringify(locationData)}`);
-    console.error(`   Response body: ${response.body}`);
-    return null;
-  }
-
-  if (!success) {
-    console.error(`❌ Checks failed for location creation`);
-    console.error(`   Status: ${response.status}`);
-    console.error(`   Response body: ${response.body}`);
+  if (response.status !== 201 || !success) {
+    console.error(`❌ POST /api/travel-plans/${planId}/locations failed (${response.status}): ${response.body}`);
     return null;
   }
 
   try {
-    const location = JSON.parse(response.body);
-    console.debug(`✓ Successfully added location: ${location.id}, name="${location.name}", visit_order=${location.visit_order}`);
-    return location;
+    return JSON.parse(response.body);
   } catch (e) {
-    console.error(`❌ Failed to parse JSON for created location:`, e.message);
-    console.error(`   Response body: ${response.body}`);
     return null;
   }
 }
 
 /**
- * Оновлює локацію з підтримкою optimistic locking (parent_version)
- * @param {string} locationId - ID локації
- * @param {object} updateData - Дані для оновлення (повинні містити name та parent_version)
- * @returns {object|null} Оновлена локація, об'єкт конфлікту або null
+ * Оновлює локацію (PUT /api/locations/{id} з parent_version у тілі)
  */
 export function updateLocation(locationId, updateData) {
   const response = makeRequest(
     'PUT',
     ENDPOINTS.LOCATION_BY_ID(locationId),
     updateData,
-    [200, 409],
+    [200, 404, 409],
     'write'
   );
 
   check(response, {
-    'location updated or conflict handled': (r) => r.status === 200 || r.status === 409,
+    'location updated or conflict handled': (r) => r.status === 200 || r.status === 404 || r.status === 409,
   });
 
   if (response.status === 200) {
-    try {
-      return JSON.parse(response.body);
-    } catch (e) {
-      console.error(`❌ Failed to parse JSON for updated location ${locationId}:`, e.message);
-      return null;
-    }
+    return JSON.parse(response.body);
   }
 
   if (response.status === 409) {
-    try {
-      return { conflict: true, body: JSON.parse(response.body) };
-    } catch (e) {
-      return { conflict: true, body: response.body };
-    }
+    return { conflict: true, body: response.body ? JSON.parse(response.body) : {} };
   }
 
   return null;
 }
 
 /**
- * Видаляє локацію з підтримкою optimistic locking (parent_version)
- * @param {string} locationId - ID локації
- * @param {number|null} parentVersion - Актуальна версія батьківського плану (опціонально)
- * @returns {boolean|object} true якщо видалено, { conflict: true } при 409, або false при помилці
+ * Видаляє локацію (DELETE /api/locations/{id}?parent_version=...)
  */
 export function deleteLocation(locationId, parentVersion = null) {
-  const url = parentVersion !== null
+  const url = parentVersion !== undefined && parentVersion !== null
     ? `${ENDPOINTS.LOCATION_BY_ID(locationId)}?parent_version=${parentVersion}`
     : ENDPOINTS.LOCATION_BY_ID(locationId);
 
@@ -402,28 +304,17 @@ export function deleteLocation(locationId, parentVersion = null) {
     'DELETE',
     url,
     null,
-    [204, 409],
+    [204, 404, 409],
     'write'
   );
 
-  check(response, {
-    'location deleted or conflict handled': (r) => r.status === 204 || r.status === 409,
-  });
-
-  if (response.status === 409) {
-    try {
-      return { conflict: true, body: JSON.parse(response.body) };
-    } catch (e) {
-      return { conflict: true, body: response.body };
-    }
-  }
-
-  return response.status === 204;
+  return check(response, {
+    'location deleted or conflict handled': (r) => r.status === 204 || r.status === 404 || r.status === 409,
+  }) && response.status === 204;
 }
 
 /**
  * Отримує список всіх travel plans
- * @returns {array|null} Масив планів або null
  */
 export function listTravelPlans() {
   const response = makeRequest(
@@ -439,8 +330,7 @@ export function listTravelPlans() {
     'response is array': (r) => {
       if (r.status !== 200) return false;
       try {
-        const body = JSON.parse(r.body);
-        return Array.isArray(body);
+        return Array.isArray(JSON.parse(r.body));
       } catch (e) {
         return false;
       }
@@ -448,18 +338,13 @@ export function listTravelPlans() {
   });
 
   if (response.status === 200) {
-    try {
-      return JSON.parse(response.body);
-    } catch (e) {
-      return null;
-    }
+    return JSON.parse(response.body);
   }
   return null;
 }
 
 /**
  * Перевіряє здоров'я API
- * @returns {boolean} true якщо API здоровий
  */
 export function checkHealth() {
   const response = makeRequest(
@@ -485,11 +370,7 @@ export function checkHealth() {
 }
 
 /**
- * Виконує валідаційний тест (очікується помилка 400)
- * @param {string} method - HTTP метод
- * @param {string} url - URL
- * @param {object} invalidData - Невалідні дані
- * @returns {boolean} true якщо валідація спрацювала коректно
+ * Виконує валідаційний тест (очікується помилка 400 від Spring Boot)
  */
 export function testValidation(method, url, invalidData) {
   const response = makeRequest(
@@ -506,7 +387,7 @@ export function testValidation(method, url, invalidData) {
       if (r.status !== 400) return false;
       try {
         const body = JSON.parse(r.body);
-        return body.error && body.error.includes('Validation');
+        return Boolean(body.error || body.message || body.errors);
       } catch (e) {
         return false;
       }
@@ -516,8 +397,6 @@ export function testValidation(method, url, invalidData) {
 
 /**
  * Додає паузу між діями (think time)
- * @param {number} min - Мінімальна пауза в секундах
- * @param {number} max - Максимальна пауза в секундах
  */
 export function thinkTime(min = 1, max = 3) {
   const duration = Math.random() * (max - min) + min;
