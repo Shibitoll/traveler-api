@@ -2,39 +2,6 @@
  * ============================================================================
  * LOCATION MANAGEMENT LOAD TEST
  * ============================================================================
- * 
- * МЕТА:
- * Перевірити продуктивність операцій з локаціями в travel plans під навантаженням.
- * Тестує створення, оновлення та видалення локацій, а також перевірку автоматичного
- * впорядкування (auto-ordering) локацій за visit_order.
- * 
- * ХІД ВИКОНАННЯ ТЕСТУ:
- * 1. Ramp-up фаза (2 хвилини): Поступове збільшення від 0 до 30 користувачів
- * 2. Steady state (8 хвилин): Стабільне навантаження з 30 користувачами
- * 3. Ramp-down фаза (2 хвилини): Плавне зменшення навантаження до 0
- * 
- * КОЖНА ІТЕРАЦІЯ ТЕСТУ:
- * - Створює travel plan
- * - Додає 3 локації послідовно (перевірка auto-ordering: 1, 2, 3)
- * - Отримує план і перевіряє що всі локації присутні у правильному порядку
- * - Оновлює одну з локацій (змінює назву, бюджет, нотатки)
- * - Видаляє одну локацію
- * - Перевіряє що після видалення залишилось 2 локації
- * - Видаляє весь plan (каскадне видалення локацій)
- * 
- * ОСОБЛИВОСТІ:
- * - Тестує роботу з координатами (latitude/longitude)
- * - Перевіряє автоматичне присвоєння visit_order
- * - Тестує правильність зв'язків (travel_plan_id)
- * - Перевіряє каскадне видалення
- * 
- * МЕТРИКИ:
- * - Response time для операцій з локаціями
- * - Успішність auto-ordering
- * - Throughput операцій з локаціями
- * - Error rate
- * 
- * ============================================================================
  */
 
 import { check, sleep } from 'k6';
@@ -50,13 +17,8 @@ import {
 } from '../utils/api-client.js';
 import {
   generateTravelPlan,
-  generateLocation,
   generateLocationWithDates,
 } from '../utils/data-generator.js';
-
-// ============================================================================
-// НАЛАШТУВАННЯ ТЕСТУ
-// ============================================================================
 
 export const options = {
   stages: [
@@ -67,40 +29,24 @@ export const options = {
 
   thresholds: {
     ...DEFAULT_THRESHOLDS,
-    
-    // Спеціальні пороги для операцій з локаціями
     'http_req_duration{type:write}': ['p(95)<1200'],
     'http_req_duration{type:read}': ['p(95)<600'],
-    
-    // Перевірки мають проходити успішно
     'checks': ['rate>0.95'],
   },
 
   userAgent: 'K6-LocationManagement-LoadTest/1.0',
 };
 
-// ============================================================================
-// ОСНОВНИЙ СЦЕНАРІЙ ТЕСТУ
-// ============================================================================
-
 export default function () {
-  // --------------------------------------------------
-  // 1. ПІДГОТОВКА: Створення travel plan
-  // --------------------------------------------------
+  // 1. Створення власного плану для ітерації (version = 1)
   const planData = generateTravelPlan();
   const plan = createTravelPlan(planData);
-  
-  if (!plan) {
-    console.error('Failed to create travel plan for location test');
-    return;
-  }
+  if (!plan) return;
 
   const planId = plan.id;
   thinkTime(0.5, 1);
 
-  // --------------------------------------------------
-  // 2. ДОДАВАННЯ ПЕРШОЇ ЛОКАЦІЇ
-  // --------------------------------------------------
+  // 2. Додавання першої локації (parent_version = 1 -> plan version стає 2)
   const location1Data = {
     name: 'Eiffel Tower',
     address: 'Champ de Mars, 5 Avenue Anatole France, 75007 Paris',
@@ -108,17 +54,15 @@ export default function () {
     longitude: 2.2945,
     budget: 25.00,
     notes: 'Visit in the morning for fewer crowds',
+    parent_version: 1,
   };
 
   const location1 = addLocation(planId, location1Data);
-  
-  if (!location1) {
-    console.error('Failed to add first location');
+  if (!location1 || location1.conflict) {
     deleteTravelPlan(planId);
     return;
   }
 
-  // Перевірка автоматичного порядку
   check(location1, {
     'location1 has visit_order 1': (loc) => loc.visit_order === 1,
     'location1 linked to plan': (loc) => loc.travel_plan_id === planId,
@@ -126,16 +70,12 @@ export default function () {
 
   thinkTime(0.5, 1.5);
 
-  // --------------------------------------------------
-  // 3. ДОДАВАННЯ ДРУГОЇ ЛОКАЦІЇ
-  // --------------------------------------------------
-  const location2Data = generateLocationWithDates(31);
+  // 3. Додавання другої локації (parent_version = 2 -> plan version стає 3)
+  const location2Data = generateLocationWithDates(31, 2);
   location2Data.name = 'Louvre Museum';
-  
+
   const location2 = addLocation(planId, location2Data);
-  
-  if (!location2) {
-    console.error('Failed to add second location');
+  if (!location2 || location2.conflict) {
     deleteTravelPlan(planId);
     return;
   }
@@ -146,18 +86,15 @@ export default function () {
 
   thinkTime(0.5, 1.5);
 
-  // --------------------------------------------------
-  // 4. ДОДАВАННЯ ТРЕТЬОЇ ЛОКАЦІЇ
-  // --------------------------------------------------
+  // 4. Додавання третьої локації (parent_version = 3 -> plan version стає 4)
   const location3Data = {
     name: 'Arc de Triomphe',
     budget: 12.00,
+    parent_version: 3,
   };
-  
+
   const location3 = addLocation(planId, location3Data);
-  
-  if (!location3) {
-    console.error('Failed to add third location');
+  if (!location3 || location3.conflict) {
     deleteTravelPlan(planId);
     return;
   }
@@ -168,13 +105,9 @@ export default function () {
 
   thinkTime(1, 2);
 
-  // --------------------------------------------------
-  // 5. ПЕРЕВІРКА ПЛАНУ З УСІМА ЛОКАЦІЯМИ
-  // --------------------------------------------------
+  // 5. Перевірка плану з усіма локаціями
   const planWithLocations = getTravelPlan(planId);
-  
   if (!planWithLocations) {
-    console.error('Failed to retrieve plan with locations');
     deleteTravelPlan(planId);
     return;
   }
@@ -193,39 +126,30 @@ export default function () {
 
   thinkTime(1, 2);
 
-  // --------------------------------------------------
-  // 6. ОНОВЛЕННЯ ЛОКАЦІЇ
-  // --------------------------------------------------
-  const updateData = {
+  // 6. Оновлення локації (parent_version = 4 -> plan version стає 5)
+  const updatedLocation = updateLocation(location1.id, {
     name: 'Eiffel Tower (Night Visit)',
     budget: 30.00,
     notes: 'Amazing night illumination',
-  };
-  
-  const updatedLocation = updateLocation(location1.id, updateData);
-  
-  if (updatedLocation) {
+    parent_version: 4,
+  });
+
+  if (updatedLocation && !updatedLocation.conflict) {
     check(updatedLocation, {
       'location name updated': (loc) => loc.name === 'Eiffel Tower (Night Visit)',
-      'location budget updated': (loc) => loc.budget === 30.00,
+      'location budget updated': (loc) => Number(loc.budget) === 30.00,
       'location notes updated': (loc) => loc.notes === 'Amazing night illumination',
     });
   }
 
   thinkTime(1, 1.5);
 
-  // --------------------------------------------------
-  // 7. ВИДАЛЕННЯ ЛОКАЦІЇ
-  // --------------------------------------------------
-  const deleted = deleteLocation(location2.id);
-  
+  // 7. Видалення другої локації (?parent_version=5 -> plan version стає 6)
+  deleteLocation(location2.id, 5);
   thinkTime(0.5, 1);
 
-  // --------------------------------------------------
-  // 8. ПЕРЕВІРКА ПІСЛЯ ВИДАЛЕННЯ
-  // --------------------------------------------------
+  // 8. Перевірка після видалення
   const planAfterDelete = getTravelPlan(planId);
-  
   if (planAfterDelete) {
     check(planAfterDelete, {
       'plan has 2 locations after delete': (p) => p.locations && p.locations.length === 2,
@@ -234,28 +158,19 @@ export default function () {
 
   thinkTime(0.5, 1);
 
-  // --------------------------------------------------
-  // 9. CLEANUP: Видалення плану (каскадне видалення локацій)
-  // --------------------------------------------------
-  deleteTravelPlan(planId);
+  // 9. Cleanup: каскадне видалення плану (?version=6)
+  deleteTravelPlan(planId, 6);
 
   sleep(1);
 }
 
-// ============================================================================
-// SETUP & TEARDOWN
-// ============================================================================
-
 export function setup() {
   console.log('='.repeat(80));
-  console.log('Starting Location Management Load Test');
-  console.log('Focus: Auto-ordering, CRUD operations on locations');
-  console.log('Target: 30 concurrent users');
-  console.log('Duration: 12 minutes');
+  console.log('Starting Location Management Load Test (30 VUs, 12m)');
   console.log('='.repeat(80));
 }
 
-export function teardown(data) {
+export function teardown() {
   console.log('='.repeat(80));
   console.log('Location Management Load Test completed');
   console.log('='.repeat(80));
