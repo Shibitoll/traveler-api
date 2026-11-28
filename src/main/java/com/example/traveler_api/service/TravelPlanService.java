@@ -6,6 +6,9 @@ import com.example.traveler_api.entity.TravelPlan;
 import com.example.traveler_api.exception.OptimisticLockingConflictException;
 import com.example.traveler_api.exception.ResourceNotFoundException;
 import com.example.traveler_api.repository.TravelPlanRepository;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.CachePut;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,6 +49,8 @@ public class TravelPlanService {
                 .collect(Collectors.toList());
     }
 
+    @Cacheable(value = "travelPlans", key = "#id")
+    @Transactional(readOnly = true)
     public TravelPlan getPlanById(UUID id) {
         TravelPlan plan = travelPlanRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + id));
@@ -82,7 +87,8 @@ public class TravelPlanService {
         return travelPlanRepository.save(plan);
     }
 
-@Transactional
+    @CachePut(value = "travelPlans", key = "#id")
+    @Transactional
     public TravelPlan updatePlan(UUID id, TravelPlan updatedPlan) {
         if (updatedPlan == null) {
             throw new IllegalArgumentException("Update body cannot be null");
@@ -123,9 +129,18 @@ public class TravelPlanService {
             }
         }
 
-        return travelPlanRepository.save(existingPlan);
+        TravelPlan savedPlan = travelPlanRepository.saveAndFlush(existingPlan);
+        if (savedPlan.getLocations() != null) {
+            savedPlan.getLocations().sort((l1, l2) -> {
+                if (l1.getLocationOrder() == null) return 1;
+                if (l2.getLocationOrder() == null) return -1;
+                return l1.getLocationOrder().compareTo(l2.getLocationOrder());
+            });
+        }
+        return savedPlan;
     }
 
+    @CacheEvict(value = "travelPlans", key = "#id")
     @Transactional
     public void deletePlan(UUID id, Integer version) {
         TravelPlan existingPlan = travelPlanRepository.findById(id)

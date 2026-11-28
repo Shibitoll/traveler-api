@@ -6,6 +6,7 @@ import com.example.traveler_api.exception.OptimisticLockingConflictException;
 import com.example.traveler_api.exception.ResourceNotFoundException;
 import com.example.traveler_api.repository.LocationRepository;
 import com.example.traveler_api.repository.TravelPlanRepository;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,6 +24,7 @@ public class LocationService {
         this.travelPlanRepository = travelPlanRepository;
     }
 
+    @CacheEvict(value = "travelPlans", key = "#planId")
     @Transactional
     public Location addLocationToPlan(UUID planId, Location location) {
         if (location == null) {
@@ -54,6 +56,7 @@ public class LocationService {
         return locationRepository.save(location);
     }
 
+    @CacheEvict(value = "travelPlans", key = "#result.travelPlan.id")
     @Transactional
     public Location updateLocation(UUID locationId, Location updatedData) {
         if (updatedData == null) {
@@ -98,6 +101,7 @@ public class LocationService {
         return locationRepository.save(existingLocation);
     }
 
+    @CacheEvict(value = "travelPlans", allEntries = true)
     @Transactional
     public void deleteLocation(UUID locationId, Integer parentVersion) {
         Location location = locationRepository.findById(locationId)
