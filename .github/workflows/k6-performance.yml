@@ -1,0 +1,79 @@
+name: k6 Performance CI
+
+on:
+  push:
+    branches: [ main, master, lab2 ]
+  pull_request:
+    branches: [ main, master, lab2 ]
+  workflow_dispatch:
+
+jobs:
+  performance-test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: traveler_db
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'maven'
+
+      - name: Build Spring Boot application
+        run: chmod +x mvnw && ./mvnw package -DskipTests
+
+      - name: Start Spring Boot server
+        env:
+          SERVER_PORT: 4567
+          DB_URL: jdbc:postgresql://localhost:5432/traveler_db
+          DB_USERNAME: postgres
+          DB_PASSWORD: postgres
+          DDL_AUTO: update
+          SHOW_SQL: false
+        run: |
+          nohup java -jar target/*.jar > app.log 2>&1 &
+          for i in {1..30}; do
+            if curl -sf http://localhost:4567/health > /dev/null; then
+              echo "API is ready!"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Server failed to start:"
+          cat app.log
+          exit 1
+
+      - name: Install k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Run k6 CI Performance Test
+        env:
+          API_URL: http://localhost:4567
+          K6_WEB_DASHBOARD: "true"
+          K6_WEB_DASHBOARD_EXPORT: "ci-performance-report.html"
+        run: k6 run tests/performance-tests/tests/ci-performance-test.js
+
+      - name: Upload k6 HTML Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-ci-report
+          path: ci-performance-report.html
