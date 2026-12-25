@@ -1,7 +1,7 @@
 name: travel_planner
 
 services:
-  # Publisher (master)
+  # Primary (master)
   postgres:
     image: postgres:16-alpine
     container_name: travel_planner_db
@@ -11,22 +11,20 @@ services:
       POSTGRES_USER: ${DB_USERNAME:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
       POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
-      LANG: C.UTF-8
-      LC_ALL: C.UTF-8
     command:
       - "postgres"
       - "-c"
       - "listen_addresses=*"
       - "-c"
-      - "wal_level=logical"
-      - "-c"
-      - "max_replication_slots=10"
+      - "wal_level=replica"
       - "-c"
       - "max_wal_senders=10"
       - "-c"
-      - "max_logical_replication_workers=4"
+      - "max_replication_slots=10"
       - "-c"
-      - "max_worker_processes=10"
+      - "wal_keep_size=64MB"
+      - "-c"
+      - "hot_standby=on"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./db/migrations:/docker-entrypoint-migrations:ro
@@ -41,7 +39,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 20s
     deploy:
       resources:
         limits:
@@ -57,11 +55,8 @@ services:
         max-file: "3"
     security_opt:
       - no-new-privileges:true
-    tmpfs:
-      - /tmp
-      - /var/run/postgresql
 
-  # Subscriber (slave)
+  # Standby (physical replica)
   postgres_sub:
     image: postgres:16-alpine
     container_name: travel_planner_replica
@@ -70,30 +65,29 @@ services:
       POSTGRES_DB: ${DB_NAME:-traveler_db}
       POSTGRES_USER: ${DB_USERNAME:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
-      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
-      LANG: C.UTF-8
-      LC_ALL: C.UTF-8
+      PRIMARY_HOST: postgres
+      PRIMARY_PORT: "5432"
+      REPLICATION_SLOT: replica_1_slot
+      APPLICATION_NAME: replica_1
+    entrypoint: ["/bin/sh", "/usr/local/bin/replica-entrypoint.sh"]
     command:
-      - "postgres"
       - "-c"
       - "listen_addresses=*"
       - "-c"
-      - "wal_level=logical"
-      - "-c"
-      - "max_replication_slots=10"
+      - "wal_level=replica"
       - "-c"
       - "max_wal_senders=10"
       - "-c"
-      - "max_logical_replication_workers=4"
+      - "max_replication_slots=10"
       - "-c"
-      - "max_worker_processes=10"
+      - "wal_keep_size=64MB"
+      - "-c"
+      - "hot_standby=on"
     volumes:
       - postgres_replica_data:/var/lib/postgresql/data
-      - ./db/migrations:/docker-entrypoint-migrations:ro
-      - ./db/replications/subscriber:/docker-entrypoint-replications:ro
-      - ./db/replications/common:/docker-entrypoint-initdb.d:ro
+      - ./db/replications/replica/replica-entrypoint.sh:/usr/local/bin/replica-entrypoint.sh:ro
     ports:
-      - "${DB_REPLICA_PORT:-55432}:5432"
+      - "55432:5432"
     depends_on:
       postgres:
         condition: service_healthy
@@ -120,9 +114,6 @@ services:
         max-file: "3"
     security_opt:
       - no-new-privileges:true
-    tmpfs:
-      - /tmp
-      - /var/run/postgresql
 
   # Spring Boot API
   app:
