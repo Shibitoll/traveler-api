@@ -25,6 +25,11 @@ services:
       - "wal_keep_size=64MB"
       - "-c"
       - "hot_standby=on"
+      - "-c"
+      - "synchronous_commit=on"
+      - "-c"
+      - "synchronous_standby_names=FIRST 1 (replica_1)"
+      
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./db/migrations:/docker-entrypoint-migrations:ro
