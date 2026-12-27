@@ -59,7 +59,7 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  # Standby (physical replica)
+  # Standby 1 (physical replica)
   postgres_sub:
     image: postgres:16-alpine
     container_name: travel_planner_replica
@@ -90,6 +90,67 @@ services:
       - "hot_standby=on"
     volumes:
       - postgres_replica_data:/var/lib/postgresql/data
+      - ./db/replications/replica/replica-entrypoint.sh:/usr/local/bin/replica-entrypoint.sh:ro
+    expose:
+      - "5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - travel_planner_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-postgres} -d ${DB_NAME:-traveler_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
+
+  # Standby 2 (physical replica)
+  postgres_sub_2:
+    image: postgres:16-alpine
+    container_name: travel_planner_replica_2
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-traveler_db}
+      POSTGRES_USER: ${DB_USERNAME:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      PRIMARY_HOST: postgres
+      PRIMARY_PORT: "5432"
+      REPLICATION_SLOT: replica_2_slot
+      APPLICATION_NAME: replica_2
+      REP_USER: ${REP_USER}
+      REP_PASSWORD: ${REP_PASSWORD}
+    entrypoint: ["/bin/sh", "/usr/local/bin/replica-entrypoint.sh"]
+    command:
+      - "-c"
+      - "listen_addresses=*"
+      - "-c"
+      - "wal_level=replica"
+      - "-c"
+      - "max_wal_senders=10"
+      - "-c"
+      - "max_replication_slots=10"
+      - "-c"
+      - "wal_keep_size=64MB"
+      - "-c"
+      - "hot_standby=on"
+    volumes:
+      - postgres_replica_2_data:/var/lib/postgresql/data
       - ./db/replications/replica/replica-entrypoint.sh:/usr/local/bin/replica-entrypoint.sh:ro
     expose:
       - "5432"
@@ -174,6 +235,8 @@ volumes:
   postgres_data:
     driver: local
   postgres_replica_data:
+    driver: local
+  postgres_replica_2_data:
     driver: local
   app_logs:
     driver: local
