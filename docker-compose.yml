@@ -10,9 +10,10 @@ services:
       POSTGRES_DB: ${DB_NAME:-traveler_db}
       POSTGRES_USER: ${DB_USERNAME:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
-      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C --auth-local=peer --auth-host=scram-sha-256"
       REP_USER: ${REP_USER}
       REP_PASSWORD: ${REP_PASSWORD}
+      DOCKER_SUBNET: ${DOCKER_SUBNET:-172.28.0.0/16}
     command:
       - "postgres"
       - "-c"
@@ -32,8 +33,8 @@ services:
       - ./db/migrations:/docker-entrypoint-migrations:ro
       - ./db/replications/publisher:/docker-entrypoint-replications:ro
       - ./db/replications/common:/docker-entrypoint-initdb.d:ro
-    ports:
-      - "${DB_PORT:-5432}:5432"
+    expose:
+      - "5432"
     networks:
       - travel_planner_network
     healthcheck:
@@ -90,8 +91,8 @@ services:
     volumes:
       - postgres_replica_data:/var/lib/postgresql/data
       - ./db/replications/replica/replica-entrypoint.sh:/usr/local/bin/replica-entrypoint.sh:ro
-    ports:
-      - "55432:5432"
+    expose:
+      - "5432"
     depends_on:
       postgres:
         condition: service_healthy
@@ -137,7 +138,7 @@ services:
       SHOW_SQL: ${SHOW_SQL:-false}
       LOGGING_FILE_NAME: /app/logs/traveler-api.log
     ports:
-      - "${SERVER_PORT:-4567}:4567"
+      - "127.0.0.1:${SERVER_PORT:-4567}:4567"
     depends_on:
       postgres:
         condition: service_healthy
@@ -180,3 +181,6 @@ volumes:
 networks:
   travel_planner_network:
     driver: bridge
+    ipam:
+      config:
+        - subnet: ${DOCKER_SUBNET:-172.28.0.0/16}
