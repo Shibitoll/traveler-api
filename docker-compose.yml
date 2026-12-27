@@ -181,6 +181,41 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # Connection pooler & Read/Write load balancer (PgCat)
+  pgcat:
+    image: ghcr.io/postgresml/pgcat:latest
+    container_name: travel_planner_pgcat
+    restart: unless-stopped
+    volumes:
+      - ./db/pgcat/pgcat.toml:/etc/pgcat/pgcat.toml:ro
+    expose:
+      - "6432"
+      - "9930"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres_sub:
+        condition: service_healthy
+      postgres_sub_2:
+        condition: service_healthy
+    networks:
+      - travel_planner_network
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+        reservations:
+          cpus: "0.1"
+          memory: 64M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
+
   # Spring Boot API
   app:
     build:
@@ -192,7 +227,7 @@ services:
     user: "1000:1000"
     environment:
       SERVER_PORT: ${SERVER_PORT:-4567}
-      DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-traveler_db}
+      DB_URL: jdbc:postgresql://pgcat:6432/${DB_NAME:-traveler_db}?prepareThreshold=0
       DB_USERNAME: ${DB_USERNAME:-postgres}
       DB_PASSWORD: ${DB_PASSWORD:-postgres}
       DDL_AUTO: ${DDL_AUTO:-update}
@@ -203,6 +238,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      postgres_sub:
+        condition: service_healthy
+      postgres_sub_2:
+        condition: service_healthy
+      pgcat:
+        condition: service_started
     networks:
       - travel_planner_network
     healthcheck:

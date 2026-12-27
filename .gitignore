@@ -56,3 +56,6 @@ build/
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+# PgCat config with local credentials
+db/pgcat/pgcat.toml
