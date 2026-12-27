@@ -6,8 +6,8 @@ PRIMARY_HOST="${PRIMARY_HOST:-postgres}"
 PRIMARY_PORT="${PRIMARY_PORT:-5432}"
 SLOT_NAME="${REPLICATION_SLOT:-replica_1_slot}"
 APP_NAME="${APPLICATION_NAME:-replica_1}"
-REP_USER="repuser"
-REP_PASS="reppass"
+REP_USER="${REP_USER:?REP_USER is required}"
+REP_PASS="${REP_PASSWORD:?REP_PASSWORD is required}"
 DB_NAME="${POSTGRES_DB:-traveler_db}"
 
 mkdir -p "$PGDATA" /var/run/postgresql
