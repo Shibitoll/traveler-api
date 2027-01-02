@@ -4,6 +4,7 @@ import com.example.traveler_api.dto.ConflictResponse;
 import com.example.traveler_api.dto.ErrorResponse;
 import com.example.traveler_api.entity.TravelPlan;
 import com.example.traveler_api.repository.TravelPlanRepository;
+import com.example.traveler_api.sharding.ShardExecutor;
 import io.swagger.v3.oas.annotations.Hidden;
 import jakarta.persistence.OptimisticLockException;
 import org.hibernate.StaleObjectStateException;
@@ -27,9 +28,11 @@ import java.util.UUID;
 public class GlobalExceptionHandler {
 
     private final TravelPlanRepository travelPlanRepository;
+    private final ShardExecutor shardExecutor;
 
-    public GlobalExceptionHandler(TravelPlanRepository travelPlanRepository) {
+    public GlobalExceptionHandler(TravelPlanRepository travelPlanRepository, ShardExecutor shardExecutor) {
         this.travelPlanRepository = travelPlanRepository;
+        this.shardExecutor = shardExecutor;
     }
 
     @ExceptionHandler({IllegalArgumentException.class, HttpMessageNotReadableException.class, MethodArgumentNotValidException.class})
@@ -77,9 +80,15 @@ public class GlobalExceptionHandler {
         Integer currentVersion = null;
 
         if (ex instanceof ObjectOptimisticLockingFailureException ole && ole.getIdentifier() instanceof UUID id) {
-            currentVersion = travelPlanRepository.findById(id)
-                    .map(TravelPlan::getVersion)
-                    .orElse(null);
+            try {
+                currentVersion = shardExecutor.executeForPlan(id, true, () ->
+                        travelPlanRepository.findById(id)
+                                .map(TravelPlan::getVersion)
+                                .orElse(null)
+                );
+            } catch (Exception ignored) {
+                currentVersion = null;
+            }
         }
 
         ConflictResponse response = new ConflictResponse(

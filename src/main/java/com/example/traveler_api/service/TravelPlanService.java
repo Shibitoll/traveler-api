@@ -6,70 +6,114 @@ import com.example.traveler_api.entity.TravelPlan;
 import com.example.traveler_api.exception.OptimisticLockingConflictException;
 import com.example.traveler_api.exception.ResourceNotFoundException;
 import com.example.traveler_api.repository.TravelPlanRepository;
+import com.example.traveler_api.sharding.ShardDataSourceManager;
+import com.example.traveler_api.sharding.ShardExecutor;
+import com.example.traveler_api.sharding.ShardRouter;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.CachePut;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
 import java.util.stream.Collectors;
 
 @Service
 public class TravelPlanService {
 
-    private final TravelPlanRepository travelPlanRepository;
+    private record DatedSummary(OffsetDateTime createdAt, TravelPlanSummary summary) {}
 
-    public TravelPlanService(TravelPlanRepository travelPlanRepository) {
+    private final TravelPlanRepository travelPlanRepository;
+    private final ShardDataSourceManager shardDataSourceManager;
+    private final ShardExecutor shardExecutor;
+    private final ShardRouter shardRouter;
+    private final ExecutorService shardExecutorService;
+
+    public TravelPlanService(
+            TravelPlanRepository travelPlanRepository,
+            ShardDataSourceManager shardDataSourceManager,
+            ShardExecutor shardExecutor,
+            ShardRouter shardRouter,
+            @Qualifier("shardExecutorService") ExecutorService shardExecutorService) {
         this.travelPlanRepository = travelPlanRepository;
+        this.shardDataSourceManager = shardDataSourceManager;
+        this.shardExecutor = shardExecutor;
+        this.shardRouter = shardRouter;
+        this.shardExecutorService = shardExecutorService;
     }
 
     public List<TravelPlanSummary> getAllPlans() {
-        return travelPlanRepository.findAll().stream()
-                .map(plan -> new TravelPlanSummary(
-                        plan.getId(),
-                        plan.getTitle(),
-                        plan.getDescription(),
-                        plan.getStartDate(),
-                        plan.getEndDate(),
-                        plan.getBudget(),
-                        plan.getCurrency() != null ? plan.getCurrency() : "EUR",
-                        plan.getIsPublic() != null ? plan.getIsPublic() : true,
-                        plan.getVersion() != null ? plan.getVersion() : 1,
-                        plan.getCreatedAt(),
-                        plan.getUpdatedAt(),
-                        plan.getLocations() != null ? plan.getLocations().size() : 0
-                ))
-                .collect(Collectors.toList());
+        List<String> shardIds = shardDataSourceManager.getShardIds();
+        List<CompletableFuture<List<DatedSummary>>> futures = shardIds.stream()
+                .map(shardId -> CompletableFuture.supplyAsync(() ->
+                        shardExecutor.executeOnShard(shardId, true, () ->
+                                travelPlanRepository.findAll().stream()
+                                        .map(plan -> new DatedSummary(
+                                                plan.getCreatedAt(),
+                                                new TravelPlanSummary(
+                                                        plan.getId(),
+                                                        plan.getTitle(),
+                                                        plan.getDescription(),
+                                                        plan.getStartDate(),
+                                                        plan.getEndDate(),
+                                                        plan.getBudget(),
+                                                        plan.getCurrency() != null ? plan.getCurrency() : "EUR",
+                                                        plan.getIsPublic() != null ? plan.getIsPublic() : true,
+                                                        plan.getVersion() != null ? plan.getVersion() : 1,
+                                                        plan.getCreatedAt(),
+                                                        plan.getUpdatedAt(),
+                                                        plan.getLocations() != null ? plan.getLocations().size() : 0
+                                                )
+                                        ))
+                                        .collect(Collectors.toList())
+                        ), shardExecutorService))
+                .toList();
+
+        List<DatedSummary> aggregated = new ArrayList<>();
+        for (CompletableFuture<List<DatedSummary>> future : futures) {
+            try {
+                aggregated.addAll(future.join());
+            } catch (CompletionException e) {
+                if (e.getCause() instanceof RuntimeException re) {
+                    throw re;
+                }
+                throw new RuntimeException("Scatter-gather query failed", e.getCause());
+            }
+        }
+
+        aggregated.sort(Comparator.comparing(DatedSummary::createdAt, Comparator.nullsLast(Comparator.reverseOrder())));
+        return aggregated.stream().map(DatedSummary::summary).collect(Collectors.toList());
     }
 
     @Cacheable(value = "travelPlans", key = "#id")
-    @Transactional(readOnly = true)
     public TravelPlan getPlanById(UUID id) {
-        TravelPlan plan = travelPlanRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + id));
-
-        if (plan.getLocations() != null) {
-            plan.getLocations().sort((l1, l2) -> {
-                if (l1.getLocationOrder() == null) return 1;
-                if (l2.getLocationOrder() == null) return -1;
-                return l1.getLocationOrder().compareTo(l2.getLocationOrder());
-            });
-        }
-        return plan;
+        return shardExecutor.executeForPlan(id, true, () -> {
+            TravelPlan plan = travelPlanRepository.findById(id)
+                    .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + id));
+            initializeAndSortLocations(plan);
+            return plan;
+        });
     }
 
-    @Transactional
     public TravelPlan createPlan(TravelPlan plan) {
         validateTravelPlan(plan);
 
+        if (plan.getId() == null) {
+            plan.setId(UUID.randomUUID());
+        }
         plan.setVersion(1);
+        plan.markNew();
 
         if (plan.getCurrency() == null) {
             plan.setCurrency("EUR");
@@ -84,11 +128,16 @@ public class TravelPlanService {
         } else {
             plan.setLocations(new ArrayList<>());
         }
-        return travelPlanRepository.save(plan);
+
+        String shardId = shardRouter.resolveShardId(plan.getId());
+        return shardExecutor.executeOnShard(shardId, false, () -> {
+            TravelPlan saved = travelPlanRepository.saveAndFlush(plan);
+            initializeAndSortLocations(saved);
+            return saved;
+        });
     }
 
     @CachePut(value = "travelPlans", key = "#id")
-    @Transactional
     public TravelPlan updatePlan(UUID id, TravelPlan updatedPlan) {
         if (updatedPlan == null) {
             throw new IllegalArgumentException("Update body cannot be null");
@@ -97,63 +146,72 @@ public class TravelPlanService {
             throw new IllegalArgumentException("Plan ID in URL path does not match ID in request body");
         }
 
-        TravelPlan existingPlan = travelPlanRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + id));
+        return shardExecutor.executeForPlan(id, false, () -> {
+            TravelPlan existingPlan = travelPlanRepository.findById(id)
+                    .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + id));
 
-        validateTravelPlanUpdate(existingPlan, updatedPlan);
+            validateTravelPlanUpdate(existingPlan, updatedPlan);
 
-        if (!updatedPlan.getVersion().equals(existingPlan.getVersion())) {
-            throw new OptimisticLockingConflictException(
-                    "Conflict: Plan was modified by another user",
-                    existingPlan.getVersion()
-            );
-        }
-
-        if (updatedPlan.getTitle() != null) existingPlan.setTitle(updatedPlan.getTitle());
-        if (updatedPlan.getDescription() != null) existingPlan.setDescription(updatedPlan.getDescription());
-        if (updatedPlan.getStartDate() != null) existingPlan.setStartDate(updatedPlan.getStartDate());
-        if (updatedPlan.getEndDate() != null) existingPlan.setEndDate(updatedPlan.getEndDate());
-        if (updatedPlan.getBudget() != null) existingPlan.setBudget(updatedPlan.getBudget());
-        if (updatedPlan.getCurrency() != null) existingPlan.setCurrency(updatedPlan.getCurrency());
-        if (updatedPlan.getIsPublic() != null) existingPlan.setIsPublic(updatedPlan.getIsPublic());
-
-        if (updatedPlan.getLocations() != null) {
-            if (existingPlan.getLocations() == null) {
-                existingPlan.setLocations(new ArrayList<>());
-            } else {
-                existingPlan.getLocations().clear();
+            if (!updatedPlan.getVersion().equals(existingPlan.getVersion())) {
+                throw new OptimisticLockingConflictException(
+                        "Conflict: Plan was modified by another user",
+                        existingPlan.getVersion()
+                );
             }
-            for (Location loc : updatedPlan.getLocations()) {
-                loc.setTravelPlan(existingPlan);
-                existingPlan.getLocations().add(loc);
-            }
-        }
 
-        TravelPlan savedPlan = travelPlanRepository.saveAndFlush(existingPlan);
-        if (savedPlan.getLocations() != null) {
-            savedPlan.getLocations().sort((l1, l2) -> {
+            if (updatedPlan.getTitle() != null) existingPlan.setTitle(updatedPlan.getTitle());
+            if (updatedPlan.getDescription() != null) existingPlan.setDescription(updatedPlan.getDescription());
+            if (updatedPlan.getStartDate() != null) existingPlan.setStartDate(updatedPlan.getStartDate());
+            if (updatedPlan.getEndDate() != null) existingPlan.setEndDate(updatedPlan.getEndDate());
+            if (updatedPlan.getBudget() != null) existingPlan.setBudget(updatedPlan.getBudget());
+            if (updatedPlan.getCurrency() != null) existingPlan.setCurrency(updatedPlan.getCurrency());
+            if (updatedPlan.getIsPublic() != null) existingPlan.setIsPublic(updatedPlan.getIsPublic());
+
+            if (updatedPlan.getLocations() != null) {
+                if (existingPlan.getLocations() == null) {
+                    existingPlan.setLocations(new ArrayList<>());
+                } else {
+                    existingPlan.getLocations().clear();
+                }
+                for (Location loc : updatedPlan.getLocations()) {
+                    loc.setTravelPlan(existingPlan);
+                    existingPlan.getLocations().add(loc);
+                }
+            }
+
+            TravelPlan savedPlan = travelPlanRepository.saveAndFlush(existingPlan);
+            initializeAndSortLocations(savedPlan);
+            return savedPlan;
+        });
+    }
+
+    @CacheEvict(value = "travelPlans", key = "#id")
+    public void deletePlan(UUID id, Integer version) {
+        shardExecutor.executeForPlan(id, false, () -> {
+            TravelPlan existingPlan = travelPlanRepository.findById(id)
+                    .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + id));
+
+            if (version != null && !version.equals(existingPlan.getVersion())) {
+                throw new OptimisticLockingConflictException(
+                        "Conflict: Travel plan was modified by another user",
+                        existingPlan.getVersion()
+                );
+            }
+
+            travelPlanRepository.delete(existingPlan);
+            travelPlanRepository.flush();
+            return null;
+        });
+    }
+
+    private void initializeAndSortLocations(TravelPlan plan) {
+        if (plan.getLocations() != null) {
+            plan.getLocations().sort((l1, l2) -> {
                 if (l1.getLocationOrder() == null) return 1;
                 if (l2.getLocationOrder() == null) return -1;
                 return l1.getLocationOrder().compareTo(l2.getLocationOrder());
             });
         }
-        return savedPlan;
-    }
-
-    @CacheEvict(value = "travelPlans", key = "#id")
-    @Transactional
-    public void deletePlan(UUID id, Integer version) {
-        TravelPlan existingPlan = travelPlanRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Travel plan not found with id: " + id));
-
-        if (version != null && !version.equals(existingPlan.getVersion())) {
-            throw new OptimisticLockingConflictException(
-                    "Conflict: Travel plan was modified by another user",
-                    existingPlan.getVersion()
-            );
-        }
-
-        travelPlanRepository.delete(existingPlan);
     }
 
     private void validateTravelPlan(TravelPlan plan) {

@@ -1,9 +1,11 @@
 package com.example.traveler_api.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
+import org.springframework.data.domain.Persistable;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -13,10 +15,9 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "travel_plans")
-public class TravelPlan {
+public class TravelPlan implements Persistable<UUID> {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
     @Column(nullable = false)
@@ -59,9 +60,29 @@ public class TravelPlan {
     @OrderBy("locationOrder ASC")
     private List<Location> locations;
 
+    @Transient
+    private boolean isNew;
+
     public TravelPlan() {
     }
 
+    @Override
+    @JsonIgnore
+    public boolean isNew() {
+        return isNew;
+    }
+
+    public void markNew() {
+        this.isNew = true;
+    }
+
+    @PostLoad
+    @PostPersist
+    void markNotNew() {
+        this.isNew = false;
+    }
+
+    @Override
     public UUID getId() { return id; }
     public void setId(UUID id) { this.id = id; }
 
